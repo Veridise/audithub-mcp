@@ -123,6 +123,7 @@ configuration file.
 | `get_defi_vanguard_detectors` | List all DeFi Vanguard detectors for an organization using the Vanguard listing block format |
 | `get_projects` | List allowlisted projects in an organization; pass `details=true` for full project records and `filter_id` to narrow results |
 | `get_all_project_documents` | Retrieve every active document with its full text using only `organization_id` and `project_id` |
+| `get_project_documents_to_directory` | Save all active documents for an organization and project in the server-local `output_directory` and return their paths. Creates missing directories, preserves original filenames, and fails on filename collisions. |
 | `get_project_documents` | List all active documents for an organization and project, including IDs, names, and document text |
 | `get_project_document` | Fetch document texts in request order using `organization_id`, `project_id`, and a nonempty `document_ids` list |
 | `get_versions` | List versions for a project; pass `details=true` for full version records, `filter_id` to narrow results, and `latest_only=true` for the latest version only |

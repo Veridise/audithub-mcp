@@ -22,6 +22,7 @@ import tempfile
 import time
 import urllib.request
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -923,22 +924,25 @@ async def get_projects(
     )
 
 
+async def _fetch_project_documents(
+    organization_id: _AhId, project_id: _AhId
+) -> list[ProjectDocument]:
+    _assert_org_allowed(organization_id)
+    _assert_project_allowed(project_id)
+    return await _with_api_client(
+        lambda client: ProjectDocumentsApi(
+            client
+        ).get_documents_organizations_organization_id_projects_project_id_documents_get(
+            organization_id=organization_id, project_id=project_id
+        )
+    )
+
+
 async def _read_project_documents(
     organization_id: _AhId, project_id: _AhId, *, tool_name: str
 ) -> list[ProjectDocument]:
-    async def _run() -> list[ProjectDocument]:
-        _assert_org_allowed(organization_id)
-        _assert_project_allowed(project_id)
-        return await _with_api_client(
-            lambda client: ProjectDocumentsApi(
-                client
-            ).get_documents_organizations_organization_id_projects_project_id_documents_get(
-                organization_id=organization_id, project_id=project_id
-            )
-        )
-
     return await _run_tool(
-        _run,
+        lambda: _fetch_project_documents(organization_id, project_id),
         tool_name=tool_name,
         safe_args={"organization_id": organization_id, "project_id": project_id},
     )
@@ -960,6 +964,50 @@ async def get_all_project_documents(
     """Retrieve all active project documents with their names, IDs, and full text in one call."""
     return await _read_project_documents(
         organization_id, project_id, tool_name="get_all_project_documents"
+    )
+
+
+@mcp.tool()
+async def get_project_documents_to_directory(
+    organization_id: _AhId,
+    project_id: _AhId,
+    output_directory: Annotated[str, Field(min_length=1, description="Local server directory")],
+) -> list[str]:
+    """Save all active project documents under their original filenames and return the paths.
+
+    Create the directory if needed. Existing files and duplicate filenames cause an error.
+    """
+
+    async def _run() -> list[str]:
+        documents = await _fetch_project_documents(organization_id, project_id)
+        directory = Path(output_directory)
+        for document in documents:
+            name = document.name
+            if Path(name).name != name or name in {"", ".", ".."} or "\\" in name or "\x00" in name:
+                raise RuntimeError("A project document has an invalid filename.")
+
+        directory.mkdir(parents=True, exist_ok=True)
+        paths: list[str] = []
+        with ExitStack() as rollback:
+            for document in documents:
+                path = directory / document.name
+                try:
+                    stream = path.open("x", encoding="utf-8", newline="")
+                except FileExistsError:
+                    raise RuntimeError(
+                        "A document filename already exists in the output directory."
+                    ) from None
+                with stream:
+                    rollback.callback(path.unlink, missing_ok=True)
+                    stream.write(document.data)
+                paths.append(str(path))
+            rollback.pop_all()
+        return paths
+
+    return await _run_tool(
+        _run,
+        tool_name="get_project_documents_to_directory",
+        safe_args={"organization_id": organization_id, "project_id": project_id},
     )
 
 

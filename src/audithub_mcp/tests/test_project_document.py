@@ -1,3 +1,4 @@
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
@@ -48,6 +49,8 @@ async def test_denied_document_skips_sdk(
         await server.get_project_documents(org, project)
     with pytest.raises(ToolError):
         await server.get_all_project_documents(org, project)
+    with pytest.raises(ToolError):
+        await server.get_project_documents_to_directory(org, project, "unused")
     sdk.assert_not_called()
 
 
@@ -83,3 +86,42 @@ async def test_get_project_documents_over_mcp(
     assert not result.is_error
     assert result.structured_content == {"result": [d.model_dump(mode="json") for d in documents]}
     endpoint.assert_awaited_once_with(organization_id=1, project_id=10)
+
+
+async def test_export_documents_over_mcp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    documents = [
+        ProjectDocument.model_construct(name="notes.md", data="Résumé\r\n"),
+        ProjectDocument.model_construct(name="empty.txt", data=""),
+    ]
+    monkeypatch.setattr(server, "_with_api_client", AsyncMock(return_value=documents))
+    directory = tmp_path / "export"
+    async with Client(server.mcp) as client:
+        result = await client.call_tool(
+            "get_project_documents_to_directory",
+            {"organization_id": 1, "project_id": 10, "output_directory": str(directory)},
+        )
+    assert not result.is_error
+    assert result.structured_content == {"result": [str(directory / d.name) for d in documents]}
+    for document in documents:
+        assert (directory / document.name).read_bytes() == document.data.encode()
+
+
+@pytest.mark.parametrize("name", ["../outside.txt", "existing.txt", "first.txt", "link.txt"])
+async def test_export_failure_preserves_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
+) -> None:
+    directory = tmp_path / "export"
+    directory.mkdir()
+    existing = directory / "existing.txt"
+    existing.write_text("original")
+    (directory / "link.txt").symlink_to(existing)
+    documents = [
+        ProjectDocument.model_construct(name=n, data="changed") for n in ["first.txt", name]
+    ]
+    monkeypatch.setattr(server, "_with_api_client", AsyncMock(return_value=documents))
+    with pytest.raises(ToolError):
+        await server.get_project_documents_to_directory(1, 10, str(directory))
+    assert existing.read_text() == "original"
+    assert (directory / "link.txt").is_symlink()
+    assert not (directory / "first.txt").exists()
+    assert not (tmp_path / "outside.txt").exists()
