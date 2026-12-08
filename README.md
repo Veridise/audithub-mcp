@@ -128,10 +128,12 @@ configuration file.
 | `get_project_document` | Fetch document texts in request order using `organization_id`, `project_id`, and a nonempty `document_ids` list |
 | `get_versions` | List versions for a project; pass `details=true` for full version records, `filter_id` to narrow results, and `latest_only=true` for the latest version only |
 | `get_task_info` | Get status and details for an AuditHub task |
+| `get_tasks` | List every task for one allowed project |
 | `get_task_artifacts` | List sanitized artifact metadata for an AuditHub task |
 | `get_task_artifact` | Fetch a task artifact by ID as base64-encoded content |
 | `get_task_logs` | Get logs for one or more steps of a task and write each result to a local output file |
 | `get_task_findings` | Fetch findings for a task and write them to a local output file |
+| `get_all_task_findings` | Fetch findings for every task in one allowed project and write one JSON file grouped by task ID |
 | `wait_for_task_completion` | Poll a task until no pending steps remain or the timeout is reached, then return the latest task snapshot and completion state |
 | `parse_findings_from_task_log` | Parse one or more task log files into JSON containing findings plus counts written to a local absolute output path |
 | `validate_paql` | Parse a PAQL pattern or Luau query definition with the bundled WebAssembly PAQL validator; optionally typecheck it against the configured dialect |

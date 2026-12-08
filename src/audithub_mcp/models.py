@@ -161,6 +161,16 @@ class FindingsParseResult(BaseModel):
     num_findings_by_log_file_path: dict[str, Annotated[int, Field(ge=0)]]
 
 
+class AllTaskFindingsResult(BaseModel):
+    """Summary returned after writing findings for all selected tasks."""
+
+    model_config = ConfigDict(frozen=True)
+
+    num_tasks: Annotated[int, Field(ge=0)]
+    num_findings: Annotated[int, Field(ge=0)]
+    num_findings_by_task_id: dict[int, Annotated[int, Field(ge=0)]]
+
+
 class TaskLogsWriteResult(BaseModel):
     """Summary returned after writing task logs to a local file."""
 
@@ -473,6 +483,7 @@ __all__ = [
     "TaskArtifactContent",
     "TaskCreation",
     "FindingsParseResult",
+    "AllTaskFindingsResult",
     "TaskLogsWriteResult",
     "Thread",
     "Version",
