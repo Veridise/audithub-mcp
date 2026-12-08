@@ -161,6 +161,26 @@ class FindingsParseResult(BaseModel):
     num_findings_by_log_file_path: dict[str, Annotated[int, Field(ge=0)]]
 
 
+class TaskFindings(BaseModel):
+    """Findings produced by one AuditHub task."""
+
+    model_config = ConfigDict(frozen=True)
+
+    task_id: _PositiveId
+    findings: list[FIOData]
+
+
+class AllTaskFindingsResult(BaseModel):
+    """Findings and counts for every task in one project."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tasks: list[TaskFindings]
+    num_tasks: Annotated[int, Field(ge=0)]
+    num_findings: Annotated[int, Field(ge=0)]
+    num_findings_by_task_id: dict[int, Annotated[int, Field(ge=0)]]
+
+
 class TaskLogsWriteResult(BaseModel):
     """Summary returned after writing task logs to a local file."""
 
@@ -469,10 +489,12 @@ __all__ = [
     "Project",
     "ProjectLookupItem",
     "Task",
+    "TaskFindings",
     "TaskArtifact",
     "TaskArtifactContent",
     "TaskCreation",
     "FindingsParseResult",
+    "AllTaskFindingsResult",
     "TaskLogsWriteResult",
     "Thread",
     "Version",

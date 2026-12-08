@@ -23,6 +23,11 @@ and repeat the call if the task is still pending; omitting the timeout waits unt
 completion. AuditHub task creation remains available through the existing opt-in
 tools. See the [SDK migration guide](https://py.sdk.modelcontextprotocol.io/migration/).
 
+`get_tasks` discovers every task for one allowed project through the SDK's
+paginated task endpoint. `get_all_task_findings` uses the same project-scoped
+discovery path, fetches each task's findings, and returns an object with findings
+grouped by task ID and aggregate counts. It returns no partial result if a fetch fails.
+
 ## Security invariants
 
 Every server must satisfy four requirements:

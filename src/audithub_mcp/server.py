@@ -76,6 +76,7 @@ from audithub_mcp import config as server_config
 from audithub_mcp import paql, parse_fio_logs, vanguard
 from audithub_mcp.audit import log_call_error, log_call_start, log_call_success
 from audithub_mcp.models import (
+    AllTaskFindingsResult,
     Comment,
     CustomDetectorUploadResult,
     DefiVanguardV2DetectorSelectionInput,
@@ -107,6 +108,7 @@ from audithub_mcp.models import (
     TaskArtifact,
     TaskArtifactContent,
     TaskCreation,
+    TaskFindings,
     TaskLogsWriteResult,
     Thread,
     Version,
@@ -166,6 +168,7 @@ _edit_custom_detectors_enabled = False
 _org_ta = TypeAdapter(list[MyOrganization])
 _comment_ta = TypeAdapter(list[Comment])
 _fio_data_ta = TypeAdapter(list[FIOData])
+_task_list_ta = TypeAdapter(list[Task])
 _thread_ta = TypeAdapter(list[Thread])
 _issue_list_ta = TypeAdapter(list[IssueForList])
 _issue_types_ta = TypeAdapter(list[IssueType])
@@ -184,6 +187,7 @@ _SdkOrCaHintActual = (
 
 _WAIT_FOR_TASK_COMPLETION_TOOL_NAME = "wait_for_task_completion"
 _TASK_COMPLETION_POLL_INTERVAL_SECONDS = 10.0
+_TASKS_PAGE_SIZE = 100
 _PENDING_STEP_STATUSES = {"pending", "queued", "running", "started", "in_progress"}
 _TERMINAL_TASK_STATUSES = {
     "finished",
@@ -1130,6 +1134,52 @@ async def get_versions(
 
 
 @mcp.tool()
+async def get_tasks(
+    organization_id: _AhId,
+    project_id: _AhId,
+) -> list[Task]:
+    """Get all tasks for one AuditHub project."""
+
+    async def _run() -> list[Task]:
+        return await _fetch_tasks(organization_id, project_id)
+
+    return await _run_tool(
+        _run,
+        tool_name="get_tasks",
+        safe_args={"organization_id": organization_id, "project_id": project_id},
+    )
+
+
+async def _fetch_tasks(organization_id: _AhId, project_id: _AhId) -> list[Task]:
+    """Fetch every page of tasks for one allowed project."""
+    _assert_org_allowed(organization_id)
+    _assert_project_allowed(project_id)
+
+    tasks: list[Task] = []
+    offset = 0
+    while True:
+
+        async def _fetch_page(
+            client: AuthenticatedApiClient, page_offset: int = offset
+        ) -> list[Task]:
+            return await TasksApi(client).get_tasks_organizations_organization_id_tasks_get(
+                organization_id=organization_id,
+                project_id=project_id,
+                offset=page_offset,
+                limit=_TASKS_PAGE_SIZE,
+                order_by="task_id ASC",
+            )
+
+        page = await _with_api_client(_fetch_page)
+        validated_page = _task_list_ta.validate_python(page)
+        tasks.extend(_sanitize_task(task) for task in validated_page)
+        if len(validated_page) < _TASKS_PAGE_SIZE:
+            break
+        offset += len(validated_page)
+    return tasks
+
+
+@mcp.tool()
 async def get_task_info(organization_id: _AhId, task_id: _AhId) -> Task:
     """Get status and details for an AuditHub task."""
 
@@ -1413,15 +1463,7 @@ async def get_task_findings(
 
     async def _run() -> FindingsParseResult:
         _assert_org_allowed(organization_id)
-        findings = await _with_api_client(
-            lambda client: TasksApi(
-                client
-            ).get_task_findings_organizations_organization_id_tasks_task_id_findings_get(  # noqa: E501
-                organization_id=organization_id,
-                task_id=task_id,
-            )
-        )
-        validated_findings = _fio_data_ta.validate_python(findings)
+        validated_findings = await _fetch_task_findings(organization_id, task_id)
         _write_output_file(
             output_file_path,
             json.dumps(
@@ -1440,6 +1482,48 @@ async def get_task_findings(
         _run,
         tool_name="get_task_findings",
         safe_args={"organization_id": organization_id, "task_id": task_id},
+    )
+
+
+async def _fetch_task_findings(organization_id: _AhId, task_id: _AhId) -> list[FIOData]:
+    """Fetch and validate the findings for one task."""
+    findings = await _with_api_client(
+        lambda client: TasksApi(
+            client
+        ).get_task_findings_organizations_organization_id_tasks_task_id_findings_get(  # noqa: E501
+            organization_id=organization_id,
+            task_id=task_id,
+        )
+    )
+    return _fio_data_ta.validate_python(findings)
+
+
+@mcp.tool()
+async def get_all_task_findings(
+    organization_id: _AhId,
+    project_id: _AhId,
+) -> AllTaskFindingsResult:
+    """Return findings for every task in one AuditHub project, grouped by task ID."""
+
+    async def _run() -> AllTaskFindingsResult:
+        tasks = await _fetch_tasks(organization_id, project_id)
+        task_results: list[TaskFindings] = []
+        counts: dict[int, int] = {}
+        for task in tasks:
+            findings = await _fetch_task_findings(organization_id, task.id)
+            counts[task.id] = len(findings)
+            task_results.append(TaskFindings(task_id=task.id, findings=findings))
+        return AllTaskFindingsResult(
+            tasks=task_results,
+            num_tasks=len(tasks),
+            num_findings=sum(counts.values()),
+            num_findings_by_task_id=counts,
+        )
+
+    return await _run_tool(
+        _run,
+        tool_name="get_all_task_findings",
+        safe_args={"organization_id": organization_id, "project_id": project_id},
     )
 
 
