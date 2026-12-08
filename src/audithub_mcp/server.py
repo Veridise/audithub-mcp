@@ -108,6 +108,7 @@ from audithub_mcp.models import (
     TaskArtifact,
     TaskArtifactContent,
     TaskCreation,
+    TaskFindings,
     TaskLogsWriteResult,
     Thread,
     Version,
@@ -1501,32 +1502,19 @@ async def _fetch_task_findings(organization_id: _AhId, task_id: _AhId) -> list[F
 async def get_all_task_findings(
     organization_id: _AhId,
     project_id: _AhId,
-    output_file_path: Annotated[str, Field(min_length=1)],
 ) -> AllTaskFindingsResult:
-    """Get findings for every task in one AuditHub project and write JSON.
-
-    The output groups findings by task ID and can be large. All requests must
-    succeed before the output file is written.
-    """
+    """Return findings for every task in one AuditHub project, grouped by task ID."""
 
     async def _run() -> AllTaskFindingsResult:
         tasks = await _fetch_tasks(organization_id, project_id)
-        task_results = []
+        task_results: list[TaskFindings] = []
         counts: dict[int, int] = {}
         for task in tasks:
             findings = await _fetch_task_findings(organization_id, task.id)
             counts[task.id] = len(findings)
-            task_results.append(
-                {
-                    "task_id": task.id,
-                    "findings": [finding.model_dump(mode="json") for finding in findings],
-                }
-            )
-        _write_output_file(
-            output_file_path,
-            json.dumps({"tasks": task_results}, indent=2, sort_keys=True) + "\n",
-        )
+            task_results.append(TaskFindings(task_id=task.id, findings=findings))
         return AllTaskFindingsResult(
+            tasks=task_results,
             num_tasks=len(tasks),
             num_findings=sum(counts.values()),
             num_findings_by_task_id=counts,

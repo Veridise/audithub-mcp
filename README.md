@@ -133,7 +133,7 @@ configuration file.
 | `get_task_artifact` | Fetch a task artifact by ID as base64-encoded content |
 | `get_task_logs` | Get logs for one or more steps of a task and write each result to a local output file |
 | `get_task_findings` | Fetch findings for a task and write them to a local output file |
-| `get_all_task_findings` | Fetch findings for every task in one allowed project and write one JSON file grouped by task ID |
+| `get_all_task_findings` | Return findings for every task in one allowed project, grouped by task ID |
 | `wait_for_task_completion` | Poll a task until no pending steps remain or the timeout is reached, then return the latest task snapshot and completion state |
 | `parse_findings_from_task_log` | Parse one or more task log files into JSON containing findings plus counts written to a local absolute output path |
 | `validate_paql` | Parse a PAQL pattern or Luau query definition with the bundled WebAssembly PAQL validator; optionally typecheck it against the configured dialect |

@@ -25,8 +25,8 @@ tools. See the [SDK migration guide](https://py.sdk.modelcontextprotocol.io/migr
 
 `get_tasks` discovers every task for one allowed project through the SDK's
 paginated task endpoint. `get_all_task_findings` uses the same project-scoped
-discovery path, fetches each task's findings, and writes one JSON file with
-findings grouped by task ID. The file is written only after every fetch succeeds.
+discovery path, fetches each task's findings, and returns an object with findings
+grouped by task ID and aggregate counts. It returns no partial result if a fetch fails.
 
 ## Security invariants
 

@@ -1,16 +1,15 @@
 """Task discovery and cross-task findings tests."""
 
-import json
 from collections.abc import Awaitable, Callable, Iterator
-from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from audithub_sdk.api.tasks_api import TasksApi
+from mcp.client import Client
 from mcp.server.mcpserver.exceptions import ToolError
 
 import audithub_mcp.server as server
-from audithub_mcp.models import Task
+from audithub_mcp.models import AllTaskFindingsResult, FIOData, Task
 
 _TASK = {
     "id": 11,
@@ -86,32 +85,29 @@ async def test_get_tasks_rejects_disallowed_ids_before_sdk() -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_all_task_findings_rejects_disallowed_org_before_sdk(tmp_path: Path) -> None:
+async def test_get_all_task_findings_rejects_disallowed_org_before_sdk() -> None:
     sdk_mock = AsyncMock()
     with (
         patch.object(server, "_with_api_client", sdk_mock),
         pytest.raises(ToolError),
     ):
-        await server.get_all_task_findings(2, 10, str(tmp_path / "findings.json"))
+        await server.get_all_task_findings(2, 10)
     sdk_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_get_all_task_findings_rejects_disallowed_project_before_sdk(
-    tmp_path: Path,
-) -> None:
+async def test_get_all_task_findings_rejects_disallowed_project_before_sdk() -> None:
     sdk_mock = AsyncMock()
     with (
         patch.object(server, "_with_api_client", sdk_mock),
         pytest.raises(ToolError),
     ):
-        await server.get_all_task_findings(1, 20, str(tmp_path / "findings.json"))
+        await server.get_all_task_findings(1, 20)
     sdk_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_get_all_task_findings_groups_results_by_task(tmp_path: Path) -> None:
-    output_path = tmp_path / "all-findings.json"
+async def test_get_all_task_findings_groups_results_by_task() -> None:
     task_mock = AsyncMock(
         return_value=[
             Task.model_validate(_TASK),
@@ -128,22 +124,19 @@ async def test_get_all_task_findings_groups_results_by_task(tmp_path: Path) -> N
             findings_mock,
         ),
     ):
-        result = await server.get_all_task_findings(1, 10, str(output_path))
+        result = await server.get_all_task_findings(1, 10)
     assert result.num_tasks == 2
     assert result.num_findings == 1
     assert result.num_findings_by_task_id == {11: 1, 12: 0}
     assert [call.kwargs["task_id"] for call in findings_mock.await_args_list] == [11, 12]
-    assert json.loads(output_path.read_text()) == {
-        "tasks": [
-            {"task_id": 11, "findings": [_FINDING]},
-            {"task_id": 12, "findings": []},
-        ]
-    }
+    assert [task.model_dump(mode="json") for task in result.tasks] == [
+        {"task_id": 11, "findings": [_FINDING]},
+        {"task_id": 12, "findings": []},
+    ]
 
 
 @pytest.mark.asyncio
-async def test_get_all_task_findings_does_not_write_partial_output(tmp_path: Path) -> None:
-    output_path = tmp_path / "all-findings.json"
+async def test_get_all_task_findings_does_not_return_partial_results() -> None:
     with (
         patch.object(server, "_fetch_tasks", AsyncMock(return_value=[Task.model_validate(_TASK)])),
         patch.object(
@@ -151,5 +144,32 @@ async def test_get_all_task_findings_does_not_write_partial_output(tmp_path: Pat
         ),
         pytest.raises(ToolError),
     ):
-        await server.get_all_task_findings(1, 10, str(output_path))
-    assert not output_path.exists()
+        await server.get_all_task_findings(1, 10)
+
+
+@pytest.mark.asyncio
+async def test_get_all_task_findings_has_no_output_path_argument() -> None:
+    async with Client(server.mcp) as client:
+        tools = (await client.list_tools()).tools
+    tool = next(tool for tool in tools if tool.name == "get_all_task_findings")
+    assert set(tool.input_schema["properties"]) == {"organization_id", "project_id"}
+
+
+@pytest.mark.asyncio
+async def test_get_all_task_findings_returns_object_over_mcp() -> None:
+    with (
+        patch.object(server, "_fetch_tasks", AsyncMock(return_value=[Task.model_validate(_TASK)])),
+        patch.object(
+            server,
+            "_fetch_task_findings",
+            AsyncMock(return_value=[FIOData.model_validate(_FINDING)]),
+        ),
+    ):
+        async with Client(server.mcp) as client:
+            response = await client.call_tool(
+                "get_all_task_findings", {"organization_id": 1, "project_id": 10}
+            )
+    assert not response.is_error
+    result = AllTaskFindingsResult.model_validate(response.structured_content)
+    assert result.tasks[0].task_id == 11
+    assert result.tasks[0].findings[0].analysis_result_id == "analysis-1"
