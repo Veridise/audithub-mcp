@@ -33,7 +33,7 @@ async def upload_version_archive(
         path = "/organizations/{organization_id}/projects/{project_id}/versions"
         path_params["project_id"] = project_id
 
-    # The generated upload methods in SDK 1.0.2 send the path as a text form field.
+    # The generated upload methods send the path as a text form field.
     form = {"name": name, "commit_hash": commit_hash, "is_deployed": is_deployed}
     request = client.param_serialize(
         method="POST",

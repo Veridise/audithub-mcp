@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 import httpx
 import pytest
-from audithub_sdk.models.project_info_input import ProjectInfoInput
+from audithub_sdk.models.project_info import ProjectInfo
 from mcp.client import Client
 from mcp.server.mcpserver.exceptions import ToolError
 
@@ -203,7 +203,7 @@ async def test_create_project_with_sources(
         },
     }
     args: dict[str, object] = {"organization_id": 1, "version_name": "release 1", **settings}
-    assert set(ProjectInfoInput.model_fields) == {*settings, "input_info"}
+    assert set(ProjectInfo.model_fields) == {*settings, "input_info"}
     source: dict[str, object] = {"input_type": "archive"}
     archive = tmp_path / "contracts.zip"
     if method in ("git", "staged"):

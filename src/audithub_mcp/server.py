@@ -22,6 +22,7 @@ import tempfile
 import time
 import urllib.request
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -30,8 +31,9 @@ import audithub_sdk
 from audithub_sdk.api.configuration_api import ConfigurationApi
 from audithub_sdk.api.custom_detectors_org_lib_api import CustomDetectorsOrgLibApi
 from audithub_sdk.api.custom_detectors_std_lib_api import CustomDetectorsStdLibApi
+from audithub_sdk.api.issue_types_api import IssueTypesApi
 from audithub_sdk.api.issues_api import IssuesApi
-from audithub_sdk.api.organizations_api import OrganizationsApi
+from audithub_sdk.api.project_documents_api import ProjectDocumentsApi
 from audithub_sdk.api.projects_api import ProjectsApi
 from audithub_sdk.api.tasks_api import TasksApi
 from audithub_sdk.api.tools_api import ToolsApi
@@ -52,7 +54,8 @@ from audithub_sdk.models.issue_type_info import IssueTypeInfo
 from audithub_sdk.models.or_ca_input import OrCaInput
 from audithub_sdk.models.or_ca_parameters import OrCaParameters
 from audithub_sdk.models.project_dependency import ProjectDependency
-from audithub_sdk.models.project_info_input import ProjectInfoInput
+from audithub_sdk.models.project_document import ProjectDocument
+from audithub_sdk.models.project_info import ProjectInfo
 from audithub_sdk.models.root_model_list_union_hint_from_version_hint_from_standard_library_hint_from_organization_library_hint_ad_hoc_inner import (  # noqa: E501
     RootModelListUnionHintFromVersionHintFromStandardLibraryHintFromOrganizationLibraryHintAdHocInner as SdkOrCaHintReference,  # noqa: E501
 )
@@ -77,6 +80,7 @@ from audithub_mcp import config as server_config
 from audithub_mcp import paql, parse_fio_logs, vanguard, versions
 from audithub_mcp.audit import log_call_error, log_call_start, log_call_success
 from audithub_mcp.models import (
+    AllTaskFindingsResult,
     Comment,
     CustomDetectorUploadResult,
     DefiVanguardV2DetectorSelectionInput,
@@ -114,6 +118,7 @@ from audithub_mcp.models import (
     TaskArtifact,
     TaskArtifactContent,
     TaskCreation,
+    TaskFindings,
     TaskLogsWriteResult,
     TempVersionId,
     Thread,
@@ -176,6 +181,7 @@ _edit_custom_detectors_enabled = False
 _org_ta = TypeAdapter(list[MyOrganization])
 _comment_ta = TypeAdapter(list[Comment])
 _fio_data_ta = TypeAdapter(list[FIOData])
+_task_list_ta = TypeAdapter(list[Task])
 _thread_ta = TypeAdapter(list[Thread])
 _issue_list_ta = TypeAdapter(list[IssueForList])
 _issue_types_ta = TypeAdapter(list[IssueType])
@@ -194,6 +200,7 @@ _SdkOrCaHintActual = (
 
 _WAIT_FOR_TASK_COMPLETION_TOOL_NAME = "wait_for_task_completion"
 _TASK_COMPLETION_POLL_INTERVAL_SECONDS = 10.0
+_TASKS_PAGE_SIZE = 100
 _PENDING_STEP_STATUSES = {"pending", "queued", "running", "started", "in_progress"}
 _TERMINAL_TASK_STATUSES = {
     "finished",
@@ -964,6 +971,127 @@ async def get_projects(
     )
 
 
+async def _fetch_project_documents(
+    organization_id: _AhId, project_id: _AhId
+) -> list[ProjectDocument]:
+    _assert_org_allowed(organization_id)
+    _assert_project_allowed(project_id)
+    return await _with_api_client(
+        lambda client: ProjectDocumentsApi(
+            client
+        ).get_documents_organizations_organization_id_projects_project_id_documents_get(
+            organization_id=organization_id, project_id=project_id
+        )
+    )
+
+
+async def _read_project_documents(
+    organization_id: _AhId, project_id: _AhId, *, tool_name: str
+) -> list[ProjectDocument]:
+    return await _run_tool(
+        lambda: _fetch_project_documents(organization_id, project_id),
+        tool_name=tool_name,
+        safe_args={"organization_id": organization_id, "project_id": project_id},
+    )
+
+
+@mcp.tool()
+async def get_project_documents(organization_id: _AhId, project_id: _AhId) -> list[ProjectDocument]:
+    """List all active AuditHub project documents, including their IDs, names, and text."""
+
+    return await _read_project_documents(
+        organization_id, project_id, tool_name="get_project_documents"
+    )
+
+
+@mcp.tool()
+async def get_all_project_documents(
+    organization_id: _AhId, project_id: _AhId
+) -> list[ProjectDocument]:
+    """Retrieve all active project documents with their names, IDs, and full text in one call."""
+    return await _read_project_documents(
+        organization_id, project_id, tool_name="get_all_project_documents"
+    )
+
+
+@mcp.tool()
+async def get_project_documents_to_directory(
+    organization_id: _AhId,
+    project_id: _AhId,
+    output_directory: Annotated[str, Field(min_length=1, description="Local server directory")],
+) -> list[str]:
+    """Save all active project documents under their original filenames and return the paths.
+
+    Create the directory if needed. Existing files and duplicate filenames cause an error.
+    """
+
+    async def _run() -> list[str]:
+        documents = await _fetch_project_documents(organization_id, project_id)
+        directory = Path(output_directory)
+        for document in documents:
+            name = document.name
+            if Path(name).name != name or name in {"", ".", ".."} or "\\" in name or "\x00" in name:
+                raise RuntimeError("A project document has an invalid filename.")
+
+        directory.mkdir(parents=True, exist_ok=True)
+        paths: list[str] = []
+        with ExitStack() as rollback:
+            for document in documents:
+                path = directory / document.name
+                try:
+                    stream = path.open("x", encoding="utf-8", newline="")
+                except FileExistsError:
+                    raise RuntimeError(
+                        "A document filename already exists in the output directory."
+                    ) from None
+                with stream:
+                    rollback.callback(path.unlink, missing_ok=True)
+                    stream.write(document.data)
+                paths.append(str(path))
+            rollback.pop_all()
+        return paths
+
+    return await _run_tool(
+        _run,
+        tool_name="get_project_documents_to_directory",
+        safe_args={"organization_id": organization_id, "project_id": project_id},
+    )
+
+
+@mcp.tool()
+async def get_project_document(
+    organization_id: _AhId,
+    project_id: _AhId,
+    document_ids: Annotated[list[_AhId], Field(min_length=1)],
+) -> list[str]:
+    """Return the text of each requested project document in the order of document_ids."""
+
+    async def fetch_documents(client: AuthenticatedApiClient) -> list[str]:
+        api = ProjectDocumentsApi(client)
+        texts = []
+        for document_id in document_ids:
+            document = await api.get_document_organizations_organization_id_projects_project_id_documents_document_id_get(  # noqa: E501
+                organization_id=organization_id, project_id=project_id, document_id=document_id
+            )
+            texts.append(document.data)
+        return texts
+
+    async def _run() -> list[str]:
+        _assert_org_allowed(organization_id)
+        _assert_project_allowed(project_id)
+        return await _with_api_client(fetch_documents)
+
+    return await _run_tool(
+        _run,
+        tool_name="get_project_document",
+        safe_args={
+            "organization_id": organization_id,
+            "project_id": project_id,
+            "document_count": len(document_ids),
+        },
+    )
+
+
 @mcp.tool()
 async def get_versions(
     organization_id: _AhId,
@@ -1046,6 +1174,52 @@ async def get_versions(
             "latest_only": latest_only,
         },
     )
+
+
+@mcp.tool()
+async def get_tasks(
+    organization_id: _AhId,
+    project_id: _AhId,
+) -> list[Task]:
+    """Get all tasks for one AuditHub project."""
+
+    async def _run() -> list[Task]:
+        return await _fetch_tasks(organization_id, project_id)
+
+    return await _run_tool(
+        _run,
+        tool_name="get_tasks",
+        safe_args={"organization_id": organization_id, "project_id": project_id},
+    )
+
+
+async def _fetch_tasks(organization_id: _AhId, project_id: _AhId) -> list[Task]:
+    """Fetch every page of tasks for one allowed project."""
+    _assert_org_allowed(organization_id)
+    _assert_project_allowed(project_id)
+
+    tasks: list[Task] = []
+    offset = 0
+    while True:
+
+        async def _fetch_page(
+            client: AuthenticatedApiClient, page_offset: int = offset
+        ) -> list[Task]:
+            return await TasksApi(client).get_tasks_organizations_organization_id_tasks_get(
+                organization_id=organization_id,
+                project_id=project_id,
+                offset=page_offset,
+                limit=_TASKS_PAGE_SIZE,
+                order_by="task_id ASC",
+            )
+
+        page = await _with_api_client(_fetch_page)
+        validated_page = _task_list_ta.validate_python(page)
+        tasks.extend(_sanitize_task(task) for task in validated_page)
+        if len(validated_page) < _TASKS_PAGE_SIZE:
+            break
+        offset += len(validated_page)
+    return tasks
 
 
 @mcp.tool()
@@ -1332,15 +1506,7 @@ async def get_task_findings(
 
     async def _run() -> FindingsParseResult:
         _assert_org_allowed(organization_id)
-        findings = await _with_api_client(
-            lambda client: TasksApi(
-                client
-            ).get_task_findings_organizations_organization_id_tasks_task_id_findings_get(  # noqa: E501
-                organization_id=organization_id,
-                task_id=task_id,
-            )
-        )
-        validated_findings = _fio_data_ta.validate_python(findings)
+        validated_findings = await _fetch_task_findings(organization_id, task_id)
         _write_output_file(
             output_file_path,
             json.dumps(
@@ -1359,6 +1525,48 @@ async def get_task_findings(
         _run,
         tool_name="get_task_findings",
         safe_args={"organization_id": organization_id, "task_id": task_id},
+    )
+
+
+async def _fetch_task_findings(organization_id: _AhId, task_id: _AhId) -> list[FIOData]:
+    """Fetch and validate the findings for one task."""
+    findings = await _with_api_client(
+        lambda client: TasksApi(
+            client
+        ).get_task_findings_organizations_organization_id_tasks_task_id_findings_get(  # noqa: E501
+            organization_id=organization_id,
+            task_id=task_id,
+        )
+    )
+    return _fio_data_ta.validate_python(findings)
+
+
+@mcp.tool()
+async def get_all_task_findings(
+    organization_id: _AhId,
+    project_id: _AhId,
+) -> AllTaskFindingsResult:
+    """Return findings for every task in one AuditHub project, grouped by task ID."""
+
+    async def _run() -> AllTaskFindingsResult:
+        tasks = await _fetch_tasks(organization_id, project_id)
+        task_results: list[TaskFindings] = []
+        counts: dict[int, int] = {}
+        for task in tasks:
+            findings = await _fetch_task_findings(organization_id, task.id)
+            counts[task.id] = len(findings)
+            task_results.append(TaskFindings(task_id=task.id, findings=findings))
+        return AllTaskFindingsResult(
+            tasks=task_results,
+            num_tasks=len(tasks),
+            num_findings=sum(counts.values()),
+            num_findings_by_task_id=counts,
+        )
+
+    return await _run_tool(
+        _run,
+        tool_name="get_all_task_findings",
+        safe_args={"organization_id": organization_id, "project_id": project_id},
     )
 
 
@@ -1663,9 +1871,7 @@ async def create_project(
             "hints_path": hints_path,
             "deployment_script_path": deployment_script_path,
         }
-        project = ProjectInfoInput.model_validate(
-            {k: v for k, v in fields.items() if v is not None}
-        )
+        project = ProjectInfo.model_validate({k: v for k, v in fields.items() if v is not None})
 
         async def _create(client: AuthenticatedApiClient) -> IdAndMessageResponse:
             staged_id = temp_version_id
@@ -1684,7 +1890,7 @@ async def create_project(
                     client
                 ).post_project_organizations_organization_id_projects_post(
                     organization_id=organization_id,
-                    project_info_input=project,
+                    project_info=project,
                     temp_version_id=staged_id,
                     version_name=version_name,
                 )
@@ -1721,7 +1927,6 @@ async def run_scout_task(
     """Start a Scout source review on an approved project version and return its task ID."""
 
     async def _submit(client: AuthenticatedApiClient) -> TaskCreation:
-        # SDK 1.0.2 provides the authenticated transport but predates the Scout endpoint.
         request = client.param_serialize(
             method="POST",
             resource_path=(
@@ -1967,7 +2172,7 @@ async def _resolve_draft_issue_types(
     """Resolve names to organization type IDs, creating missing types once per call."""
     types_by_name: dict[str, int] = {}
     if any(isinstance(reference, str) for reference in references):
-        existing_types = await OrganizationsApi(
+        existing_types = await IssueTypesApi(
             client
         ).get_organization_issue_types_organizations_organization_id_issue_types_get(
             organization_id=organization_id
@@ -1983,7 +2188,7 @@ async def _resolve_draft_issue_types(
             resolved.append(reference)
             continue
         if reference not in types_by_name:
-            result = await OrganizationsApi(
+            result = await IssueTypesApi(
                 client
             ).post_issue_type_organizations_organization_id_issue_types_post(
                 organization_id=organization_id,
