@@ -26,6 +26,18 @@ CLI flags can also override the allowlist and feature toggles after the base set
 Use CLI overrides when you want a temporary change without editing the config file or exporting
 new environment variables.
 
+### JSON logging
+
+Set `ENABLE_JSON_LOGGING=1` in the server environment to use the AuditHub agent's
+JSON log format. The flag accepts `1`, `true`, `yes`, and `on`, ignoring case and
+surrounding whitespace. Other values leave the default logging in place.
+This setting is independent of `--no-env-config`.
+
+Each line has `"level": "DEBUG"` so AuditHub hides it from end users. The
+`severity` field retains the original level, including `ERROR`, for support.
+Local HTTP mode writes logs to stdout. Stdio mode writes logs to stderr to
+keep stdout available for MCP messages.
+
 ### Local HTTP Shutdown
 
 Local Streamable HTTP mode can optionally expose an authenticated operational endpoint that
