@@ -79,6 +79,7 @@ from starlette.responses import JSONResponse, Response
 from audithub_mcp import config as server_config
 from audithub_mcp import paql, parse_fio_logs, vanguard, versions
 from audithub_mcp.audit import log_call_error, log_call_start, log_call_success
+from audithub_mcp.logging_setup import configure_json_logging, json_logging_enabled
 from audithub_mcp.models import (
     AllTaskFindingsResult,
     Comment,
@@ -528,6 +529,7 @@ def _run_local_http_server(
     """Configure and run the local HTTP transport and optional shutdown endpoint."""
     global _shutdown_secret
 
+    host = "0.0.0.0"
     transport_security = TransportSecuritySettings(
         allowed_hosts=["127.0.0.1:*", "localhost:*", "host.docker.internal:*"],
         allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
@@ -542,9 +544,17 @@ def _run_local_http_server(
         _shutdown_secret = shutdown_secret
 
     try:
+        if json_logging_enabled():
+            import uvicorn
+
+            # MCPServer.run installs Uvicorn's plain-text handlers unconditionally.
+            configure_json_logging(sys.stdout)
+            app = mcp.streamable_http_app(host=host, transport_security=transport_security)
+            uvicorn.run(app, host=host, port=port, log_config=None, workers=1)
+            return
         mcp.run(
             transport="streamable-http",
-            host="0.0.0.0",
+            host=host,
             port=port,
             transport_security=transport_security,
         )
@@ -2555,6 +2565,9 @@ def main() -> None:
             parser=parser,
         )
     else:
+        if json_logging_enabled():
+            # Stdio reserves stdout for MCP protocol messages.
+            configure_json_logging(sys.stderr)
         mcp.run()
 
 
