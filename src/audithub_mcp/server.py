@@ -320,6 +320,12 @@ def _assert_task_runs_enabled() -> None:
         )
 
 
+def _assert_project_creation_enabled() -> None:
+    """Raise unless AuditHub project creation is enabled."""
+    if not _project_creation_enabled:
+        raise RuntimeError("AuditHub project creation is disabled.")
+
+
 def _assert_version_creation_enabled() -> None:
     """Raise unless mutating AuditHub version creation is enabled."""
     if not _version_creation_enabled:
@@ -1824,7 +1830,8 @@ async def create_project(
         Field(description="Reuse a source staged in this organization with matching input_info."),
     ] = None,
     version_name: Annotated[
-        str | None, Field(description="Initial version name. AuditHub defaults to 'initial'.")
+        NonBlankText | None,
+        Field(description="Initial version name. AuditHub defaults to 'initial'."),
     ] = None,
     commit_hash: str | None = None,
     is_deployed: bool | None = None,
@@ -1841,8 +1848,7 @@ async def create_project(
     """Create a configured AuditHub project with an optional initial version and return its ID."""
 
     async def _run() -> IdAndMessageResponse:
-        if not _project_creation_enabled:
-            raise RuntimeError("AuditHub project creation is disabled.")
+        _assert_project_creation_enabled()
         _assert_org_writable(organization_id)
         source = input_info or ProjectArchiveSource()
         if archive is not None and (source.url is not None or temp_version_id is not None):

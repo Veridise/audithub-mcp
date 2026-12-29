@@ -282,6 +282,7 @@ async def test_create_project_with_sources(
         },
         {"archive": "/unused.zip", "temp_version_id": "17"},
         {"temp_version_id": "17", "is_deployed": False},
+        {"temp_version_id": "17", "version_name": "  "},
         {"input_info": {"input_type": "archive", "revision": "main"}},
         {"version_name": "first"},
         {"commit_hash": "abc"},
